@@ -1,0 +1,104 @@
+-- Copyright 2026 Fusilladin
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What one more system call does to the promise.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.safe_archive.specs use
+    Careful, EachPutsAway, IsPlace, Moves, PutsAway, archive_folder, is_folder, is_name, SameMoves, as_path, here, is_allowed, may_ask, moved, moved_as, moved_by
+from Rattle.std.specs.Lemmas.Io use all_and_one_more, take-drop
+from Rattle.std.specs.System.Io use Exchange
+from Rattle.std.specs.System.Linux use Appends, request
+from RattleDenotation.Platform use SystemRequest
+from RattleGuarantees.Calls use is_named
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleLanguage.Options use all
+from native.List use drop, take
+from std.Bool use false, false≢true, true
+from std.List use List, [], append-nil, append_assoc, map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub moved_one_more : (calls : List Exchange) (call : Exchange)
+    → moved (calls ++ [ call ]) ≡ moved calls ++ moved_by call
+moved_one_more [] call = append-nil (moved_by call)
+moved_one_more (first ∷ rest) call =
+    ap (moved_by first ++◌) (moved_one_more rest call) ∙ sym (append_assoc (moved_by first) _ _)
+
+one_more_away : (calls : List Exchange) (call : Exchange)
+    → EachPutsAway calls → PutsAway call.request → EachPutsAway (calls ++ [ call ])
+one_more_away [] _ _ last = (last, tt)
+one_more_away (_ ∷ rest) call (first, others) last = (first, one_more_away rest call others last)
+
+pub moves_nothing : (asked : SystemRequest) → is_named "renameat2" asked.name ≡ false → PutsAway asked
+moves_nothing _ other does = absurd (false≢true (sym other ∙ does))
+
+mod _ {asked : SystemRequest} {before after : List Exchange} (it : Appends asked before after) where
+  pub still_careful : may_ask asked ≡ true → PutsAway asked → Careful before → Careful after
+  still_careful may away (allowed, placed) =
+      (ap (all is_allowed) (sym it.is_next)
+        ∙ all_and_one_more is_allowed before it.call (ap may_ask it.is_call.0 ∙ may)
+        ∙ allowed,
+        subst EachPutsAway it.is_next
+          (one_more_away before it.call placed (subst PutsAway (sym it.is_call.0) away)))
+
+  pub stays_careful :
+      may_ask asked ≡ true → is_named "renameat2" asked.name ≡ false → Careful before → Careful after
+  stays_careful may other = still_careful may (moves_nothing asked other)
+
+  moves_so : (result : ℤ) → it.call.result ≡ result → moved after ≡ moved before ++ moved_as asked result
+  moves_so result answered =
+      ap moved (sym it.is_next) ∙ moved_one_more before it.call
+      ∙ ap (moved before ++◌) (ap (λ r. moved_as r it.call.result) it.is_call.0 ∙ ap (moved_as asked) answered)
+
+  moves_none : is_named "renameat2" asked.name ≡ false → (result : ℤ) → moved_as asked result ≡ []
+  moves_none other (pos zero) = grind only (other)
+  moves_none _ (pos (suc _)) = refl
+  moves_none _ (negsuc _) = refl
+
+  pub same_moves : is_named "renameat2" asked.name ≡ false → SameMoves before after
+  same_moves other =
+      moves_so _ refl ∙ ap (moved before ++◌) (moves_none other it.call.result) ∙ append-nil (moved before)
+
+pub was_moved : {from to : List ℕ} {before after : List Exchange}
+    (it : Appends (request "renameat2" [ here, here, 1 ] [ from, to ]) before after)
+    → it.call.result ≡ pos 0
+    → Moves from before after
+was_moved it answered = moves_so it (pos 0) answered
+
+pub may_write : (stream size : ℕ) (text : List ℕ) → (stream ≡ 1) ⊎ (stream ≡ 2)
+    → may_ask (request "write" [ stream, size ] [ text ]) ≡ true
+may_write _ size text (inl is) = subst (λ s. may_ask (request "write" [ s, size ] [ text ]) ≡ true) (sym is) refl
+may_write _ size text (inr is) = subst (λ s. may_ask (request "write" [ s, size ] [ text ]) ≡ true) (sym is) refl
+
+-- The next argument is a file, and it was moved.
+map_one_more : (gone : List (List ℕ)) (file : List ℕ) → map as_path (gone ++ [ file ]) ≡ map as_path gone ++ [ as_path file ]
+map_one_more [] _ = refl
+map_one_more (first ∷ rest) file = ap (as_path first ∷◌) (map_one_more rest file)
+
+pub goes_on : (all : List (List ℕ)) {program file ahead next : List ℕ} {gone files rest : List (List ℕ)} {before after : List Exchange}
+    → all ≡ program ∷ (gone ++ (file ∷ ahead ∷ files))
+    → moved before ≡ map as_path gone
+    → files ≡ next ∷ rest
+    → Moves (as_path file) before after
+    → (all ≡ program ∷ ((gone ++ [ file ]) ++ (ahead ∷ next ∷ rest))) × (moved after ≡ map as_path (gone ++ [ file ]))
+goes_on _ {program} {file} {ahead} {gone = gone} are so_far first moves =
+    (are ∙ ap (λ it. program ∷ (gone ++ (file ∷ ahead ∷ it))) first
+        ∙ ap (program ∷◌) (sym (append_assoc gone [ file ] _)),
+      moves ∙ ap (◌++ [ as_path file ]) so_far ∙ sym (map_one_more gone file))
+
+-- What `archive` puts together is the right place.
+pub right_place : (size : ℕ) (file label from to : List ℕ)
+    → from ≡ file ++ [ 0 ]
+    → to ≡ ((((take size file ++ archive_folder) ++ label) ++ [ 47 ]) ++ drop size file) ++ [ 0 ]
+    → is_name label ≡ true
+    → is_name (drop size file) ≡ true
+    → is_folder (take size file) ≡ true
+    → IsPlace from to
+right_place size file label from to from_is to_is label_is name_is folder_is =
+    let folder = take size file in
+    let name = drop size file in
+    (folder, label, name,
+      from_is ∙ ap (◌++ [ 0 ]) (sym (take-drop size file)) ∙ append_assoc folder name [ 0 ],
+      to_is ∙ simp (append_assoc),
+      label_is, name_is, folder_is)

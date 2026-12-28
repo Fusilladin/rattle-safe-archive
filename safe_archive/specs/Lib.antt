@@ -1,0 +1,119 @@
+-- Copyright 2026 Fusilladin
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What `safe-archive` promises about its system calls. Read this file and `main`'s contract to know what is proved.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Prim.Native.String use String
+from RattleGuarantees.Calls use is_named
+pub from Rattle.std.specs.System.Io use Own, all_calls
+from Rattle.std.specs.System.Io use Exchange
+pub from Rattle.std.specs.System.Linux use is_string
+from RattleDenotation.Platform use SystemRequest
+from RattleIntegers.Integer use pos, negsuc, ℤ
+from RattleLanguage.Options use all
+from native.Bool use eqb
+from native.List use get_or
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
+
+-- `AT_FDCWD`: a path starts at the working folder.
+abbrev pub here : ℕ
+here = 4294967196
+
+-- renameat2 with RENAME_NOREPLACE, by which Linux refuses to replace a file.
+abbrev pub is_safe_move : SystemRequest → Bool
+is_safe_move asked = is_named "renameat2" asked.name
+    && elim asked.arguments as (λ _. Bool) [ [ a, b, flags ] ↦ eqb a here && (eqb b here && eqb flags 1) | _ ↦ false ]
+
+abbrev pub is_look : SystemRequest → Bool
+is_look asked = is_named "faccessat2" asked.name
+
+abbrev pub is_link_check : SystemRequest → Bool
+is_link_check asked = is_named "readlink" asked.name
+
+abbrev pub is_new_folder : SystemRequest → Bool
+is_new_folder asked = is_named "mkdirat" asked.name
+
+abbrev pub is_clock : SystemRequest → Bool
+is_clock asked = is_named "clock_gettime" asked.name
+
+-- It writes only to standard output and standard error.
+abbrev pub is_message : SystemRequest → Bool
+is_message asked = is_named "write" asked.name
+    && elim asked.arguments as (λ _. Bool) [ [ stream, _ ] ↦ eqb stream 1 || eqb stream 2 | _ ↦ false ]
+
+-- The whole list of what it may do. So it never deletes, never replaces a file, and opens none. This covers every
+-- call that has completed, but for a panic's message and the runtime's own calls, for memory and to exit.
+abbrev pub may_ask : SystemRequest → Bool
+may_ask asked = is_safe_move asked
+    || (is_look asked || (is_link_check asked || (is_new_folder asked || (is_clock asked || is_message asked))))
+
+abbrev pub is_allowed : Exchange → Bool
+is_allowed call = may_ask call.request
+
+-- It has no `/`.
+abbrev pub is_name : List ℕ → Bool
+is_name [] = true
+is_name (byte ∷ rest) = not (eqb byte 47) && is_name rest
+
+-- It is empty or ends with `/`.
+abbrev pub is_folder : List ℕ → Bool
+is_folder [] = true
+is_folder (byte ∷ []) = eqb byte 47
+is_folder (_ ∷ (next ∷ rest)) = is_folder (next ∷ rest)
+
+-- `_archive/`
+abbrev pub archive_folder : List ℕ
+archive_folder = [ 95, 97, 114, 99, 104, 105, 118, 101, 47 ]
+
+-- FOLDER/NAME goes to FOLDER/_archive/LABEL/NAME. Each path ends with a zero.
+abbrev pub IsPlace : (from to : List ℕ) → Type 0
+IsPlace from to = (folder : List ℕ) × (label : List ℕ) × (name : List ℕ)
+    × (from ≡ folder ++ (name ++ [ 0 ]))
+    × (to ≡ folder ++ (archive_folder ++ (label ++ (47 ∷ (name ++ [ 0 ])))))
+    × (is_name label ≡ true) × (is_name name ≡ true) × (is_folder folder ≡ true)
+
+abbrev pub PutsAway : SystemRequest → Type 0
+PutsAway asked =
+    is_named "renameat2" asked.name ≡ true → IsPlace (get_or asked.sent 0 []) (get_or asked.sent 1 [])
+
+abbrev pub EachPutsAway : List Exchange → Type 0
+EachPutsAway [] = Unit {0}
+EachPutsAway (call ∷ rest) = PutsAway call.request × EachPutsAway rest
+
+abbrev pub Careful : List Exchange → Type 0
+Careful calls = (all is_allowed calls ≡ true) × EachPutsAway calls
+
+-- What a call moved: the path that it sent first, if Linux answered 0.
+abbrev pub moved_as : SystemRequest → (result : ℤ) → List (List ℕ)
+moved_as asked (pos zero) = cond (is_named "renameat2" asked.name) [ get_or asked.sent 0 [] ] []
+moved_as _ _ = []
+
+abbrev pub moved_by : Exchange → List (List ℕ)
+moved_by call = moved_as call.request call.result
+
+abbrev pub moved : List Exchange → List (List ℕ)
+moved [] = []
+moved (call ∷ rest) = moved_by call ++ moved rest
+
+abbrev pub SameMoves : (before after : List Exchange) → Type 0
+SameMoves before after = moved after ≡ moved before
+
+abbrev pub Moves : (path : List ℕ) (before after : List Exchange) → Type 0
+Moves path before after = moved after ≡ moved before ++ [ path ]
+
+abbrev pub as_path : List ℕ → List ℕ
+as_path file = file ++ [ 0 ]
+
+-- `--reason`
+abbrev pub reason_flag : List ℕ
+reason_flag = [ 45, 45, 114, 101, 97, 115, 111, 110 ]
+
+-- The arguments were the program, some files, `--reason` and a text, and it moved exactly those files, in order.
+abbrev pub MovedAll : (arguments : List (List ℕ)) → List Exchange → Type 0
+MovedAll arguments calls =
+    (program : List ℕ) × (files : List (List ℕ)) × (reason : List ℕ)
+    × (arguments ≡ program ∷ (files ++ [ reason_flag, reason ]))
+    × (moved calls ≡ map as_path files)

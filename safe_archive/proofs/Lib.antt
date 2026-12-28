@@ -1,0 +1,117 @@
+-- Copyright 2026 Fusilladin
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Calls
+mod Guarantee
+mod Refutations
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_lists
+use Rattle.safe_archive.crate.needs as needs
+from Rattle.safe_archive.crate.proofs.Calls use goes_on, may_write, right_place, same_moves, stays_careful, still_careful, was_moved
+from RattleStatements.Proofs.OwnCalls use own_steps
+from Rattle.safe_archive.specs use archive_folder, reason_flag
+from Rattle.std.specs.Lemmas.Claims use only_own
+from native.List use drop, length, take
+from std.List use [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+pub print-write-always {𝓁} : needs.print-write-always-goal {𝓁}
+print-write-always known = own_steps λ _ it.
+    stays_careful it (may_write known.args.stream (length known.args.text.now) known.args.text.now known.requires.plain) refl known.requires.io
+
+pub print-returns {𝓁} : needs.print-returns-goal {𝓁}
+print-returns known =
+    let it = known.write.ensures.io.0 in
+    record { plain = tt; io = (stays_careful it (may_write known.args.stream (length known.args.text.now) known.args.text.now known.requires.plain) refl known.requires.io, same_moves it refl) }
+
+pub make_folder-mkdirat-answer-always {𝓁} : needs.make_folder-mkdirat-answer-always-goal {𝓁}
+make_folder-mkdirat-answer-always known = own_steps λ _ it. stays_careful it refl refl known.requires.io
+
+pub make_folder-returns {𝓁} : needs.make_folder-returns-goal {𝓁}
+make_folder-returns known =
+    let it = known.mkdirat-answer.ensures.io.0 in
+    record { plain = tt; io = (stays_careful it refl refl known.requires.io, same_moves it refl) }
+
+pub look-faccessat2-always {𝓁} : needs.look-faccessat2-always-goal {𝓁}
+look-faccessat2-always known = own_steps λ _ it. stays_careful it refl refl known.requires.io
+
+pub look-returns {𝓁} : needs.look-returns-goal {𝓁}
+look-returns known =
+    let it = known.faccessat2.ensures.io.0 in
+    record { plain = tt; io = (stays_careful it refl refl known.requires.io, same_moves it refl) }
+
+pub is_link-readlink-always {𝓁} : needs.is_link-readlink-always-goal {𝓁}
+is_link-readlink-always known = own_steps λ _ it. stays_careful it refl refl known.requires.io
+
+pub is_link-returns {𝓁} : needs.is_link-returns-goal {𝓁}
+is_link-returns known =
+    let it = known.readlink.ensures.io.0 in
+    record { plain = tt; io = (stays_careful it refl refl known.requires.io, same_moves it refl) }
+
+pub move_file-renameat2-always {𝓁} : needs.move_file-renameat2-always-goal {𝓁}
+move_file-renameat2-always known = own_steps λ _ it. still_careful it refl (λ _. known.requires.plain.place) known.requires.io
+
+pub move_file-returns {𝓁} : needs.move_file-returns-goal {𝓁}
+move_file-returns known =
+    let (it, gave) = known.renameat2.ensures.io in
+    record { plain = tt; io = (still_careful it refl (λ _. known.requires.plain.place) known.requires.io, λ is_zero. was_moved it (sym gave.0 ∙ is_zero)) }
+
+pub now-clock_gettime-always {𝓁} : needs.now-clock_gettime-always-goal {𝓁}
+now-clock_gettime-always known = own_steps λ _ it. stays_careful it refl refl known.requires.io
+
+pub now-returns-then-clock_gettime-ne0 {𝓁} : needs.now-returns-then-clock_gettime-ne0-goal {𝓁}
+now-returns-then-clock_gettime-ne0 known =
+    let it = known.clock_gettime.ensures.io.0 in
+    record { plain = tt; io = (stays_careful it refl refl known.requires.io, same_moves it refl) }
+
+pub now-returns {𝓁} : needs.now-returns-goal {𝓁}
+now-returns known =
+    let it = known.clock_gettime.ensures.io.0 in
+    record { plain = tt; io = (stays_careful it refl refl known.requires.io, same_moves it refl) }
+
+pub main-files-preserved {𝓁} : needs.main-files-preserved-goal {𝓁}
+main-files-preserved known =
+    let (_, program, gone, are, so_far) = known.files.invariant in
+    let (careful, moves) = known.archive.ensures.io in
+    let first = rw known.in-Some-next_bytes-4.is at known.next_bytes.ensures.value in
+    let next = goes_on _ {before = known.files.io} {after = known.archive.io} are so_far first (moves known.if-not-archive.is) in
+    (careful, program, gone ++ [ known.files.file.now ], next.0, next.1)
+
+pub main-returns {𝓁} : needs.main-returns-goal {𝓁}
+main-returns known _ ends =
+    let (_, program, gone, are, so_far) = known.files.invariant in
+    let last = (rw known.in-None-next_bytes-4.is at known.next_bytes.ensures.value).0 in
+    let is_flag : known.files.file.now ≡ reason_flag = grind with_lists in
+    rw (only_own ends) (record {
+      plain = tt;
+      io = λ _. (program, gone, known.files.ahead.now,
+        are ∙ ap (λ it. program ∷ (gone ++ (known.files.file.now ∷ known.files.ahead.now ∷ it))) last
+          ∙ ap (λ it. program ∷ (gone ++ [ it, known.files.ahead.now ])) is_flag,
+        so_far);
+    })
+
+pub archive-move_file-answer-requires {𝓁} : needs.archive-move_file-answer-requires-goal {𝓁}
+archive-move_file-answer-requires known =
+    let file = known.args.file.now in
+    let label = known.args.label.now in
+    let size = known.folder_size.result in
+    let front : known.split_at-folder.result.0.now ≡ take size file = known.split_at-folder.ensures.front in
+    let rest : known.split_at-folder.result.1.now ≡ drop size file = known.split_at-folder.ensures.rest in
+    let from_is : known.deref-13.result.now ≡ file ++ [ 0 ] = grind auto in
+    let inner_is : known.joined-inner.result ≡ (take size file ++ archive_folder) ++ label = grind auto in
+    let to_is : known.deref-14.result.now ≡ ((((take size file ++ archive_folder) ++ label) ++ [ 47 ]) ++ drop size file) ++ [ 0 ] = grind auto in
+    record {
+      plain = record {
+        strings = grind auto;
+        place = right_place size file label _ _ from_is to_is
+          (known.is_name-else-not-is_name.ensures.value known.if-not-is_name-else-not-is_name.is)
+          (rw (sym rest) (known.is_name.ensures.value known.if-not-is_name.is))
+          (rw (sym front) (known.is_folder.ensures.value known.if-not-is_folder.is));
+      };
+      io = grind auto;
+    }

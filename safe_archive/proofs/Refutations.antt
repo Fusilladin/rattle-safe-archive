@@ -1,0 +1,71 @@
+-- Copyright 2026 Fusilladin
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The promise is not empty: no log with one of these calls meets it, whoever writes the proof.
+
+from Prim.Native.String use String
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from Rattle.safe_archive.specs use
+    Careful, IsPlace, MovedAll, here, is_allowed, is_folder, may_ask, moved, reason_flag
+from native.List use length, lengths
+from Rattle.std.specs.System.Io use Exchange
+from Rattle.std.specs.System.Linux use request
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleLanguage.Options use all
+from std.Bool use false, false≢true, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+all_but : (before after : List Exchange) (call : Exchange) → is_allowed call ≡ false
+    → all is_allowed (before ++ (call ∷ after)) ≡ false
+all_but [] after call bad = ap (◌&& all is_allowed after) bad
+all_but (first ∷ rest) after call bad = grind only (all_but rest after call bad)
+
+-- Wherever the call is in the log.
+refused : (before after : List Exchange) (call : Exchange) → is_allowed call ≡ false
+    → ¬ Careful (before ++ (call ∷ after))
+refused before after call bad careful = false≢true (sym (all_but before after call bad) ∙ careful.0)
+
+mod _ (path other : List ℕ) (a b mode : ℕ) where
+  no_unlink : may_ask (request "unlink" [] [ path ]) ≡ false
+  no_unlink = refl
+  no_unlinkat : may_ask (request "unlinkat" [ a, b ] [ path ]) ≡ false
+  no_unlinkat = refl
+  no_rmdir : may_ask (request "rmdir" [] [ path ]) ≡ false
+  no_rmdir = refl
+  no_plain_rename : may_ask (request "rename" [] [ path, other ]) ≡ false
+  no_plain_rename = refl
+  no_replacing_move : may_ask (request "renameat2" [ here, here, 0 ] [ path, other ]) ≡ false
+  no_replacing_move = refl
+  no_open : may_ask (request "open" [ a, mode ] [ path ]) ≡ false
+  no_open = refl
+  no_openat : may_ask (request "openat" [ a, b, mode ] [ path ]) ≡ false
+  no_openat = refl
+  no_truncate : may_ask (request "truncate" [ a ] [ path ]) ≡ false
+  no_truncate = refl
+  no_write_elsewhere : may_ask (request "write" [ 3, a ] [ path ]) ≡ false
+  no_write_elsewhere = refl
+
+-- A move that Linux refused doesn't count as moved.
+failed_move : (path other : List ℕ) (error : ℕ)
+    → moved [ record { request = request "renameat2" [ here, here, 1 ] [ path, other ]; received = []; result = negsuc error } ] ≡ []
+failed_move _ _ _ = refl
+
+-- Success with nothing moved is a lie, and so is a move to somewhere else.
+nothing_moved : ¬ MovedAll [ [ 1 ], [ 2 ], reason_flag, [ 3 ] ] []
+nothing_moved (_, [], _, are, _) = absurd (omega only (ap length are))
+nothing_moved (_, _ ∷ _, _, _, so_far) = absurd (omega only (ap length so_far))
+
+-- `notes.` is no folder, so `notes.txt` can't be cut at its dot.
+no_dot_split : is_folder [ 110, 111, 116, 101, 115, 46 ] ≡ false
+no_dot_split = refl
+
+-- So `a.b` can't go to `a._archive/x/b`.
+no_split_name : ¬ IsPlace [ 97, 46, 98, 0 ] [ 97, 46, 95, 97, 114, 99, 104, 105, 118, 101, 47, 120, 47, 98, 0 ]
+no_split_name ([], _, _, from, to, _, _, ends) = absurd (grind (from, to, ends))
+no_split_name (_ ∷ [], _, _, from, to, _, _, ends) = absurd (grind (from, to, ends))
+no_split_name (_ ∷ (_ ∷ []), _, _, from, to, _, _, ends) = absurd (grind (from, to, ends))
+no_split_name (_ ∷ (_ ∷ (_ ∷ _)), _, _, from, to, _, _, ends) = absurd (grind (from, to, ends))
+
+no_other_place : ¬ IsPlace [ 97, 0 ] [ 98, 0 ]
+no_other_place (_, _, _, from, to, _, _, _) = absurd (grind (lengths, ap length from, ap length to))

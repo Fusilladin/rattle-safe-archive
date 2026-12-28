@@ -1,0 +1,327 @@
+// Copyright 2026 Fusilladin
+// SPDX-License-Identifier: Apache-2.0
+
+//! safe-archive FILE... --reason TEXT
+//!
+//! Moves each file to `_archive/<YYYYMMDD>-<TEXT>/` beside it (UTC date). It never deletes, never overwrites and
+//! opens no file. It stops at the first file that it can't move, and exits with 0 only if it moved every one.
+//! It doesn't check that its messages were written, so a full output device loses them and changes nothing else.
+
+#![targets("x86_64-linux")]
+
+use std::env;
+use std::os::linux;
+
+const HERE: u32 = 0xffff_ff9c;
+const NO_FOLLOW: u32 = 0x100;
+const NO_REPLACE: u32 = 1;
+const FOLDER_MODE: u32 = 0o755;
+const EXISTS: isize = -17;
+
+/// Whether Linux can take it as a path: one zero, at the end, and at most 4096 bytes.
+fn is_path(text: &[u8]) -> bool
+    ensures { result ≡ true → specs.is_string text.now ≡ true }
+{
+    if text.len() == 0 || text.len() > 4096 {
+        return false;
+    }
+    let mut rest = text;
+    while let [first, others @ ..] = rest {
+        if *first == 0 {
+            return others.len() == 0;
+        }
+        rest = others;
+    }
+    false
+}
+
+fn print(stream: u32, text: &[u8])
+    requires { (stream ≡ 1) ⊎ (stream ≡ 2) }
+    requires io { specs.Careful io.old }
+    always io { specs.Own specs.Careful io.log }
+    ensures io { specs.Careful io.new × specs.SameMoves io.old io.new }
+{
+    linux::write(stream, text);
+}
+
+fn complain(file: &[u8], problem: &[u8])
+    requires io { specs.Careful io.old }
+    always io { specs.Own specs.Careful io.log }
+    ensures io { specs.Careful io.new }
+{
+    print(2, b"safe-archive: ");
+    print(2, file);
+    print(2, problem);
+}
+
+/// Whether the folder is there afterward, as far as `mkdirat` says.
+fn make_folder(path: &[u8]) -> bool
+    requires { specs.is_string path.now ≡ true }
+    requires io { specs.Careful io.old }
+    always io { specs.Own specs.Careful io.log }
+    ensures io { specs.Careful io.new × specs.SameMoves io.old io.new }
+{
+    let answer = linux::mkdirat(HERE, path, FOLDER_MODE);
+    answer == 0 || answer == EXISTS
+}
+
+/// Whether another program made it a link, which could lead elsewhere. It could still become one just after this.
+fn is_link(path: &[u8]) -> bool
+    requires { specs.is_string path.now ≡ true }
+    requires io { specs.Careful io.old }
+    always io { specs.Own specs.Careful io.log }
+    ensures io { specs.Careful io.new × specs.SameMoves io.old io.new }
+{
+    linux::readlink(path, &mut [0], 1) >= 0
+}
+
+/// 0 if there is something at the path.
+fn look(path: &[u8]) -> isize
+    requires { specs.is_string path.now ≡ true }
+    requires io { specs.Careful io.old }
+    always io { specs.Own specs.Careful io.log }
+    ensures io { specs.Careful io.new × specs.SameMoves io.old io.new }
+{
+    linux::faccessat2(HERE, path, 0, NO_FOLLOW)
+}
+
+/// The only move there is.
+fn move_file(from: &[u8], to: &[u8]) -> isize
+    requires strings { (specs.is_string from.now ≡ true) × (specs.is_string to.now ≡ true) }
+    requires place { specs.IsPlace from.now to.now }
+    requires io { specs.Careful io.old }
+    always io { specs.Own specs.Careful io.log }
+    ensures io { specs.Careful io.new × (result ≡ pos 0 → specs.Moves from.now io.old io.new) }
+{
+    linux::renameat2(HERE, from, HERE, to, NO_REPLACE)
+}
+
+/// How many bytes come before the file's own name.
+fn folder_size(file: &[u8]) -> usize
+    ensures { result ≤ length file.now }
+{
+    let mut size = file.len();
+    while size > 0 {
+        if file[size - 1] == b'/' {
+            return size;
+        }
+        size -= 1;
+    }
+    0
+}
+
+/// Whether it has no `/`.
+fn is_name(text: &[u8]) -> bool
+    ensures { result ≡ true → specs.is_name text.now ≡ true }
+{
+    for &byte in text {
+        if byte == b'/' {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether it is empty or ends with `/`.
+fn is_folder(text: &[u8]) -> bool
+    ensures { result ≡ true → specs.is_folder text.now ≡ true }
+{
+    let mut rest = text;
+    while let [first, others @ ..] = rest {
+        if others.len() == 0 {
+            return *first == b'/';
+        }
+        rest = others;
+    }
+    true
+}
+
+fn joined(first: &[u8], second: &[u8]) -> Vec<u8>
+    ensures { result ≡ first.now ++ second.now }
+{
+    let mut all = first.to_vec();
+    for &byte in second {
+        all.push(byte);
+    }
+    all
+}
+
+fn terminated(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ text.now ++ [ 0 ] }
+{
+    let mut all = text.to_vec();
+    all.push(0);
+    all
+}
+
+fn archive(file: &[u8], label: &[u8]) -> bool
+    requires io { specs.Careful io.old }
+    always io { specs.Own specs.Careful io.log }
+    ensures io { specs.Careful io.new × (result ≡ true → specs.Moves (file.now ++ [ 0 ]) io.old io.new) }
+{
+    let (folder, name) = file.split_at(folder_size(file));
+    if name.len() == 0 || name == b"." || name == b".." || !is_name(name) || !is_name(label) {
+        complain(file, b": not a file's name\n");
+        return false;
+    }
+
+    if !is_folder(folder) {
+        complain(file, b": not a file's name\n");
+        return false;
+    }
+    let outer = joined(folder, b"_archive");
+    let inner = joined(&joined(folder, b"_archive/"), label);
+    let target = joined(&joined(&inner, b"/"), name);
+    let (from, to) = (terminated(file), terminated(&target));
+    let (outer, inner) = (terminated(&outer), terminated(&inner));
+    if !is_path(&from) || !is_path(&to) || !is_path(&outer) || !is_path(&inner) {
+        complain(file, b": the path is too long\n");
+        return false;
+    }
+
+    let found = look(&from);
+    if found == -2 || found == -20 {
+        complain(file, b": no such file\n");
+        return false;
+    }
+    if found != 0 {
+        complain(file, b": can't look at it, so it was left alone\n");
+        return false;
+    }
+    // Each is checked before anything is made inside it.
+    if !make_folder(&outer) {
+        complain(file, b": can't make its _archive folder\n");
+        return false;
+    }
+    if is_link(&outer) {
+        complain(file, b": its _archive folder is a link, so it was left alone\n");
+        return false;
+    }
+    if !make_folder(&inner) {
+        complain(file, b": can't make its dated folder\n");
+        return false;
+    }
+    if is_link(&inner) {
+        complain(file, b": its dated folder is a link, so it was left alone\n");
+        return false;
+    }
+    let answer = move_file(&from, &to);
+    if answer == 0 {
+        print(1, b"archived ");
+        print(1, &target);
+        print(1, b"\n");
+        return true;
+    }
+    if answer == EXISTS {
+        complain(file, b": already in the archive, so it was left alone\n");
+    } else if answer == -18 {
+        complain(file, b": its archive is on another drive, so it was left alone\n");
+    } else {
+        complain(file, b": Linux refused the move\n");
+    }
+    false
+}
+
+fn is_reason(text: &[u8]) -> bool {
+    for &byte in text {
+        if !(byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_' || byte == b'.') {
+            return false;
+        }
+    }
+    text.len() > 0 && text.len() <= 100
+}
+
+fn push_digits(text: &mut Vec<u8>, number: u64) {
+    text.push(b'0' + (number / 10 % 10) as u8);
+    text.push(b'0' + (number % 10) as u8);
+}
+
+/// `YYYYMMDD-reason`, from the seconds since 1970 (Howard Hinnant's `civil_from_days`).
+fn label_of(seconds: u32, reason: &[u8]) -> Vec<u8> {
+    let days = seconds as u64 / 86400 + 719468;
+    let era = days / 146097;
+    let day_of_era = days % 146097;
+    let year_of_era = (day_of_era + day_of_era / 36524 - day_of_era / 1460 - day_of_era / 146096) / 365;
+    let start = 365 * year_of_era + year_of_era / 4 - year_of_era / 100;
+    let day_of_year = day_of_era.saturating_sub(start);
+    let shifted = (5 * day_of_year + 2) / 153;
+    let day = day_of_year.saturating_sub((153 * shifted + 2) / 5) + 1;
+    let (month, later) = if shifted < 10 { (shifted + 3, 0) } else { (shifted - 9, 1) };
+    let year = era * 400 + year_of_era + later;
+
+    let mut text = Vec::new();
+    push_digits(&mut text, year / 100);
+    push_digits(&mut text, year % 100);
+    push_digits(&mut text, month);
+    push_digits(&mut text, day);
+    text.push(b'-');
+    joined(&text, reason)
+}
+
+/// The seconds since 1970, until 2106.
+fn now() -> Option<u32>
+    requires io { specs.Careful io.old }
+    always io { specs.Own specs.Careful io.log }
+    ensures io { specs.Careful io.new × specs.SameMoves io.old io.new }
+{
+    let mut time = [0; 16];
+    if linux::clock_gettime(0, &mut time) != 0 {
+        return None;
+    }
+    Some(u32::from_le_bytes([time[0], time[1], time[2], time[3]]))
+}
+
+/// The last two arguments, and how many there are.
+fn last_two() -> (&'static [u8], &'static [u8], u64) {
+    let mut arguments = env::args();
+    let (mut flag, mut reason): (&[u8], &[u8]) = (b"", b"");
+    let mut count = 0u64;
+    while let Some(argument) = arguments.next_bytes() {
+        flag = reason;
+        reason = argument;
+        count = count.saturating_add(1);
+    }
+    (flag, reason, count)
+}
+
+fn main() -> u8
+    always io { specs.Own specs.Careful io.log }
+    ensures io { result ≡ 0 → specs.MovedAll this-call.inputs.arguments (specs.all_calls io.log) }
+{
+    let (flag, reason, count) = last_two();
+    if count < 4 || flag != b"--reason" || !is_reason(reason) {
+        print(2, b"usage: safe-archive FILE... --reason TEXT\nTEXT has only letters, digits, `-`, `_` and `.`\n");
+        return 2;
+    }
+    let Some(seconds) = now() else {
+        print(2, b"safe-archive: can't read the clock\n");
+        return 1;
+    };
+    let label = label_of(seconds, reason);
+
+    let mut files = env::args();
+    let Some(_program) = files.next_bytes() else {
+        return 1;
+    };
+    let Some(mut file) = files.next_bytes() else {
+        return 1;
+    };
+    let Some(mut ahead) = files.next_bytes() else {
+        return 1;
+    };
+    // `file` and `ahead` are the next two arguments. The last two aren't files.
+    'files: while let Some(next) = files.next_bytes() {
+        if !archive(file, &label) {
+            if count > 4 {
+                print(2, b"safe-archive: stopped here. Files named before it were moved, files after it were not tried.\n");
+            }
+            return 1;
+        }
+        file = ahead;
+        ahead = next;
+    }
+    if file != b"--reason" {
+        return 1;
+    }
+    0
+}

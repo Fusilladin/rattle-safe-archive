@@ -1,0 +1,45 @@
+-- Copyright 2026 Fusilladin
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌≤◌
+from Rattle.safe_archive.crate.given use folder_size-given, is_folder-given, is_name-given, is_path-given, joined-given, main-given
+from Rattle.safe_archive.specs use Careful, as_path, is_folder as ends_well, is_name as has_no_slash, is_string, moved
+from Rattle.std.specs.System.Env use arguments
+from Rattle.std.specs.System.Linux use ends_at_first_zero
+from native.List use length
+from std.Bool use true
+from std.List use List, map, ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
+
+abbrev pub is_path {𝓁} : is_path-given {𝓁, _}
+is_path = record {
+  loop-rest = λ now. ends_at_first_zero now.rest.now ≡ true → ends_at_first_zero now.args.text.now ≡ true;
+}
+
+abbrev pub folder_size {𝓁} : folder_size-given {𝓁, _}
+folder_size = record { loop-size = λ now. now.size ≤ length now.args.file.now }
+
+abbrev pub is_name {𝓁} : is_name-given {𝓁, _}
+is_name = record {
+  loop-byte = λ now. has_no_slash now.byte-iterator ≡ true → has_no_slash now.args.text.now ≡ true;
+}
+
+abbrev pub is_folder {𝓁} : is_folder-given {𝓁, _}
+is_folder = record {
+  loop-rest = λ now. ends_well now.rest.now ≡ true → ends_well now.args.text.now ≡ true;
+}
+
+abbrev pub joined {𝓁} : joined-given {𝓁, _}
+joined = record { loop-byte = λ now. now.all ++ now.byte-iterator ≡ now.args.first.now ++ now.args.second.now }
+
+-- It has moved `gone`, and the next two arguments are `file` and `ahead`.
+abbrev pub main {𝓁} : main-given {𝓁, _}
+main = record {
+  files = λ now. Careful now.io.now
+    × (program : List _) × (gone : List (List _))
+    × (arguments now.this-call.ends ≡ program ∷ (gone ++ (now.file.now ∷ now.ahead.now ∷ now.files)))
+    × (moved now.io.now ≡ map as_path gone);
+}
